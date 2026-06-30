@@ -1,0 +1,218 @@
+# ============================================================
+# ECOMMERCE DATA PLATFORM — Stack locale complète
+# PostgreSQL + dbt Core + Apache Airflow + Apache Superset + pgAdmin
+# ============================================================
+ 
+x-airflow-common: &airflow-common
+  build:
+    context: .
+    dockerfile: Dockerfile.airflow
+  image: ecommerce-airflow:latest
+  environment: &airflow-common-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres-meta:5432/airflow
+    AIRFLOW__CORE__FERNET_KEY: 'ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg='
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: 'true'
+    AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
+    AIRFLOW__API__AUTH_BACKENDS: 'airflow.api.auth.backend.basic_auth'
+    AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: 'true'
+    # Fix CSRF token missing sur Windows / Chrome
+    AIRFLOW__WEBSERVER__SECRET_KEY: 'ecommerce_airflow_secret_key_local'
+    AIRFLOW__WEBSERVER__CSRF_ENABLED: 'false'
+    AIRFLOW__WEBSERVER__COOKIE_SAMESITE: 'Lax'
+    AIRFLOW__WEBSERVER__COOKIE_SECURE: 'false'
+    DBT_PROJECT_DIR: /opt/dbt
+    DBT_PROFILES_DIR: /opt/dbt/profiles
+    POSTGRES_HOST: postgres-data
+    POSTGRES_PORT: 5432
+    POSTGRES_DB: ecommerce
+    POSTGRES_USER: dbt_user
+    POSTGRES_PASSWORD: dbt_password
+  volumes:
+    - ../airflow/dags:/opt/airflow/dags
+    - ../airflow/logs:/opt/airflow/logs
+    - ../airflow/plugins:/opt/airflow/plugins
+    - ../dbt:/opt/dbt
+    - ../scripts:/opt/scripts
+  depends_on:
+    postgres-meta:
+      condition: service_healthy
+ 
+services:
+ 
+  # ----------------------------------------------------------
+  # PostgreSQL DATA — entrepôt principal (sources + dbt output)
+  # ----------------------------------------------------------
+  postgres-data:
+    image: postgres:15-alpine
+    container_name: ecommerce-postgres-data
+    environment:
+      POSTGRES_DB: ecommerce
+      POSTGRES_USER: dbt_user
+      POSTGRES_PASSWORD: dbt_password
+    volumes:
+      - postgres_data_volume:/var/lib/postgresql/data
+      - ../scripts/init_db.sql:/docker-entrypoint-initdb.d/01_init_db.sql
+      - ../scripts/seed_data.sql:/docker-entrypoint-initdb.d/02_seed_data.sql
+    ports:
+      - "5433:5432"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "dbt_user", "-d", "ecommerce"]
+      interval: 10s
+      retries: 5
+      start_period: 15s
+    restart: unless-stopped
+ 
+  # ----------------------------------------------------------
+  # PostgreSQL META — base dédiée pour Airflow et Superset
+  # ----------------------------------------------------------
+  postgres-meta:
+    image: postgres:15-alpine
+    container_name: ecommerce-postgres-meta
+    environment:
+      POSTGRES_DB: airflow
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+    volumes:
+      - postgres_meta_volume:/var/lib/postgresql/data
+      - ../scripts/init_meta.sql:/docker-entrypoint-initdb.d/init_meta.sql
+    ports:
+      - "5434:5432"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "airflow", "-d", "airflow"]
+      interval: 10s
+      retries: 5
+      start_period: 15s
+    restart: unless-stopped
+ 
+  # ----------------------------------------------------------
+  # AIRFLOW INIT — migration DB + création admin (run once)
+  # ----------------------------------------------------------
+  airflow-init:
+    <<: *airflow-common
+    container_name: ecommerce-airflow-init
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        airflow db migrate
+        airflow users create \
+          --username admin \
+          --firstname Admin \
+          --lastname User \
+          --role Admin \
+          --email admin@ecommerce.local \
+          --password admin || true
+        echo "✅ Airflow initialisé avec succès"
+    restart: on-failure
+ 
+  # ----------------------------------------------------------
+  # AIRFLOW SCHEDULER
+  # ----------------------------------------------------------
+  airflow-scheduler:
+    <<: *airflow-common
+    container_name: ecommerce-airflow-scheduler
+    command: airflow scheduler
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8974/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    restart: unless-stopped
+    depends_on:
+      postgres-meta:
+        condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully
+ 
+  # ----------------------------------------------------------
+  # AIRFLOW WEBSERVER — UI sur http://localhost:8080
+  # ----------------------------------------------------------
+  airflow-webserver:
+    <<: *airflow-common
+    container_name: ecommerce-airflow-webserver
+    command: airflow webserver
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    restart: unless-stopped
+    depends_on:
+      airflow-scheduler:
+        condition: service_healthy
+ 
+  # ----------------------------------------------------------
+  # APACHE SUPERSET — BI sur http://localhost:8088
+  # ----------------------------------------------------------
+  superset:
+    image: apache/superset:3.1.0
+    container_name: ecommerce-superset
+    environment:
+      SUPERSET_SECRET_KEY: 'ecommerce_superset_secret_key_change_in_prod'
+      SUPERSET_LOAD_EXAMPLES: 'false'
+    ports:
+      - "8088:8088"
+    depends_on:
+      postgres-meta:
+        condition: service_healthy
+    command: >
+      bash -c "
+        superset db upgrade &&
+        superset fab create-admin --username admin --firstname Admin --lastname User --email admin@ecommerce.local --password admin || true &&
+        superset init &&
+        /usr/bin/run-server.sh
+      "
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8088/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 90s
+ 
+  # ----------------------------------------------------------
+  # pgADMIN — Interface graphique PostgreSQL sur http://localhost:5050
+  # ----------------------------------------------------------
+  pgadmin:
+    image: dpage/pgadmin4:8.5
+    container_name: ecommerce-pgadmin
+    environment:
+      PGADMIN_DEFAULT_EMAIL: admin@ecommerce.local
+      PGADMIN_DEFAULT_PASSWORD: admin
+      PGADMIN_CONFIG_SERVER_MODE: 'False'
+      PGADMIN_CONFIG_MASTER_PASSWORD_REQUIRED: 'False'
+      PGADMIN_SERVER_JSON_FILE: /pgadmin4/servers.json
+    volumes:
+      - pgadmin_volume:/var/lib/pgadmin
+      - ../scripts/pgadmin_servers.json:/pgadmin4/servers.json:ro
+    ports:
+      - "5050:80"
+    depends_on:
+      postgres-data:
+        condition: service_healthy
+      postgres-meta:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-O", "-", "http://localhost:80/misc/ping"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+ 
+volumes:
+  postgres_data_volume:
+    name: ecommerce_postgres_data
+  postgres_meta_volume:
+    name: ecommerce_postgres_meta
+  pgadmin_volume:
+    name: ecommerce_pgadmin
+ 
+networks:
+  default:
+    name: ecommerce_network

@@ -1,0 +1,114 @@
+version: 2
+
+models:
+  - name: stg_customers
+    description: "Clients nettoyés et normalisés depuis raw_data.customers"
+    columns:
+      - name: customer_id
+        description: "Clé primaire client"
+        tests: [unique, not_null]
+      - name: email
+        description: "Email normalisé (lowercase)"
+        tests:
+          - unique
+          - not_null
+          - dbt_expectations.expect_column_values_to_match_regex:
+              regex: '^[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}$'
+      - name: segment
+        tests:
+          - accepted_values:
+              values: ['B2C', 'B2B', 'VIP']
+      - name: country_code
+        tests:
+          - not_null
+          - dbt_expectations.expect_column_value_lengths_to_equal:
+              value: 2
+
+  - name: stg_orders
+    description: "Commandes nettoyées depuis raw_data.orders"
+    columns:
+      - name: order_id
+        description: "Clé primaire commande"
+        tests: [unique, not_null]
+      - name: customer_id
+        tests:
+          - not_null
+          - relationships:
+              to: ref('stg_customers')
+              field: customer_id
+      - name: status
+        tests:
+          - not_null
+          - accepted_values:
+              values: ['pending','processing','shipped','completed','cancelled','refunded']
+      - name: channel
+        tests:
+          - accepted_values:
+              values: ['web','mobile','retail','marketplace','partner']
+      - name: total_amount
+        tests:
+          - not_null
+          - dbt_expectations.expect_column_values_to_be_between:
+              min_value: 0
+              max_value: 50000
+      - name: created_at
+        tests: [not_null]
+
+  - name: stg_order_items
+    description: "Lignes de commande nettoyées"
+    columns:
+      - name: item_id
+        tests: [unique, not_null]
+      - name: order_id
+        tests:
+          - not_null
+          - relationships:
+              to: ref('stg_orders')
+              field: order_id
+      - name: product_id
+        tests:
+          - not_null
+          - relationships:
+              to: ref('stg_products')
+              field: product_id
+      - name: quantity
+        tests:
+          - dbt_expectations.expect_column_values_to_be_between:
+              min_value: 1
+              max_value: 100
+
+  - name: stg_products
+    description: "Catalogue produits nettoyé"
+    columns:
+      - name: product_id
+        tests: [unique, not_null]
+      - name: sku
+        tests: [unique, not_null]
+      - name: unit_price
+        tests:
+          - not_null
+          - dbt_expectations.expect_column_values_to_be_between:
+              min_value: 0.01
+              max_value: 100000
+
+  - name: stg_payments
+    description: "Paiements nettoyés"
+    columns:
+      - name: payment_id
+        tests: [unique, not_null]
+      - name: order_id
+        tests:
+          - not_null
+          - relationships:
+              to: ref('stg_orders')
+              field: order_id
+      - name: status
+        tests:
+          - accepted_values:
+              values: ['pending','succeeded','failed','refunded']
+
+  - name: stg_sessions
+    description: "Sessions web nettoyées"
+    columns:
+      - name: session_id
+        tests: [unique, not_null]

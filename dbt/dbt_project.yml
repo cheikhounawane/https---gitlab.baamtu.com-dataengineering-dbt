@@ -1,0 +1,121 @@
+name: 'ecommerce_platform'
+version: '1.0.0'
+config-version: 2
+
+profile: 'ecommerce_platform'
+
+# ============================================================
+# PATHS
+# ============================================================
+model-paths: ["models"]
+analysis-paths: ["analyses"]
+test-paths: ["tests"]
+seed-paths: ["seeds"]
+macro-paths: ["macros"]
+snapshot-paths: ["snapshots"]
+
+target-path: "target"
+clean-targets:
+  - "target"
+  - "dbt_packages"
+
+# ============================================================
+# GLOBAL VARIABLES
+# ============================================================
+vars:
+  start_date: '2023-01-01'
+  incremental_lookback_days: 3
+  default_currency: 'EUR'
+  env: 'dev'
+
+# ============================================================
+# SEEDS (FIX IMPORTANT)
+# ============================================================
+seeds:
+  ecommerce_platform:
+    +schema: dbt_seeds   # ✅ FIX: propre et explicite
+
+    country_codes:
+      +column_types:
+        code: varchar
+        name: varchar
+        region: varchar
+        continent: varchar
+
+# ============================================================
+# SNAPSHOTS
+# ============================================================
+snapshots:
+  ecommerce_platform:
+    +target_schema: dbt_snapshots   # ✅ plus standard que "snapshots"
+
+# ============================================================
+# MODELS (ARCHITECTURE PROPRE)
+# ============================================================
+models:
+  ecommerce_platform:
+
+    # Docs dans la base
+    +persist_docs:
+      relation: true
+      columns: true
+
+    # ---------------- STAGING ----------------
+    staging:
+      +materialized: view
+      +schema: dbt_staging
+      +tags: ["staging"]
+
+    # ---------------- INTERMEDIATE ----------------
+    intermediate:
+      +materialized: ephemeral
+      +tags: ["intermediate"]
+
+    # ---------------- MARTS ----------------
+    marts:
+      +materialized: table
+      +schema: dbt_marts   # ✅ centralisé ici (évite duplication)
+
+      finance:
+        +tags: ["finance", "daily"]
+
+        fct_orders:
+          +materialized: incremental
+          +tags: ["incremental", "critical"]
+
+        fct_daily_revenue:
+          +materialized: table
+
+      marketing:
+        +tags: ["marketing", "weekly"]
+
+        dim_customers:
+          +materialized: table
+
+        fct_customer_cohorts:
+          +materialized: table
+
+      operations:
+        +tags: ["operations", "daily"]
+
+        fct_product_performance:
+          +materialized: table
+
+        fct_funnel:
+          +materialized: table
+
+# ============================================================
+# TESTS
+# ============================================================
+tests:
+  +store_failures: true
+  +schema: dbt_test_failures   # ✅ plus clair que "test_failures"
+
+# ============================================================
+# HOOKS
+# ============================================================
+on-run-start:
+  - "{{ log('🚀 dbt run démarré — target: ' ~ target.name ~ ' — ' ~ run_started_at, info=True) }}"
+
+on-run-end:
+  - "{{ log('✅ dbt run terminé. Modèles exécutés: ' ~ results | length, info=True) }}"

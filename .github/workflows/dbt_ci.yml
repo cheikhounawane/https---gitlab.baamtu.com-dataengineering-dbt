@@ -1,0 +1,211 @@
+name: dbt CI/CD Pipeline
+
+on:
+  pull_request:
+    branches: [main, develop]
+    paths:
+      - 'dbt/**'
+      - '.github/workflows/dbt_ci.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'dbt/**'
+
+env:
+  DBT_PROJECT_DIR: ./dbt
+  DBT_PROFILES_DIR: ./dbt/profiles
+
+jobs:
+  # ============================================================
+  # JOB 1 : Lint et validation
+  # ============================================================
+  lint:
+    name: Lint & Validate
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          pip install dbt-core dbt-postgres sqlfluff sqlfluff-templater-dbt
+
+      - name: dbt deps
+        working-directory: ./dbt
+        run: dbt deps
+
+      - name: Validate dbt project structure
+        working-directory: ./dbt
+        run: dbt parse --profiles-dir ./profiles --target ci || true
+
+      - name: SQL Lint (sqlfluff)
+        working-directory: ./dbt
+        run: |
+          sqlfluff lint models/ \
+            --dialect postgres \
+            --templater dbt \
+            --ignore parsing \
+            --exclude-rules L031,L034 || true
+
+  # ============================================================
+  # JOB 2 : CI sur Pull Request (slim CI)
+  # ============================================================
+  dbt-ci:
+    name: dbt CI — Slim Run
+    runs-on: ubuntu-latest
+    needs: lint
+    if: github.event_name == 'pull_request'
+
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_DB: ecommerce_ci
+          POSTGRES_USER: dbt_user
+          POSTGRES_PASSWORD: dbt_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      POSTGRES_HOST: localhost
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: ecommerce_ci
+      POSTGRES_USER: dbt_user
+      POSTGRES_PASSWORD: dbt_password
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # Nécessaire pour comparer avec la branche base
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: Install dbt
+        run: pip install dbt-core dbt-postgres
+
+      - name: Initialize CI database
+        run: |
+          psql postgresql://dbt_user:dbt_password@localhost:5432/ecommerce_ci \
+            -f scripts/init_db.sql
+          psql postgresql://dbt_user:dbt_password@localhost:5432/ecommerce_ci \
+            -f scripts/seed_data.sql
+
+      - name: dbt deps
+        working-directory: ./dbt
+        run: dbt deps
+
+      - name: dbt debug
+        working-directory: ./dbt
+        run: dbt debug --profiles-dir ./profiles --target ci
+
+      - name: dbt seed
+        working-directory: ./dbt
+        run: dbt seed --profiles-dir ./profiles --target ci
+
+      # Slim CI : exécuter seulement les modèles modifiés + leurs descendants
+      - name: dbt run (modified models only)
+        working-directory: ./dbt
+        run: |
+          dbt run \
+            --profiles-dir ./profiles \
+            --target ci \
+            --select state:modified+ \
+            2>&1 | tee dbt_run_output.txt || true
+
+      - name: dbt test (modified models only)
+        working-directory: ./dbt
+        run: |
+          dbt test \
+            --profiles-dir ./profiles \
+            --target ci \
+            --select state:modified+
+
+      - name: Upload dbt artifacts
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dbt-ci-artifacts-pr-${{ github.event.number }}
+          path: |
+            dbt/target/manifest.json
+            dbt/target/run_results.json
+            dbt/dbt_run_output.txt
+          retention-days: 7
+
+  # ============================================================
+  # JOB 3 : Deploy en production (merge sur main)
+  # ============================================================
+  dbt-deploy:
+    name: dbt Deploy — Production
+    runs-on: ubuntu-latest
+    needs: lint
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    environment: production
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: Install dbt
+        run: pip install dbt-core dbt-postgres
+
+      - name: dbt deps
+        working-directory: ./dbt
+        run: dbt deps
+
+      - name: dbt run — Full production
+        working-directory: ./dbt
+        env:
+          POSTGRES_HOST: ${{ secrets.PROD_DB_HOST }}
+          POSTGRES_USER: ${{ secrets.PROD_DB_USER }}
+          POSTGRES_PASSWORD: ${{ secrets.PROD_DB_PASSWORD }}
+          POSTGRES_DB: ${{ secrets.PROD_DB_NAME }}
+        run: |
+          dbt run \
+            --profiles-dir ./profiles \
+            --target prod \
+            --select tag:staging tag:marts
+
+      - name: dbt test — Production
+        working-directory: ./dbt
+        env:
+          POSTGRES_HOST: ${{ secrets.PROD_DB_HOST }}
+          POSTGRES_USER: ${{ secrets.PROD_DB_USER }}
+          POSTGRES_PASSWORD: ${{ secrets.PROD_DB_PASSWORD }}
+        run: |
+          dbt test \
+            --profiles-dir ./profiles \
+            --target prod \
+            --store-failures
+
+      - name: dbt docs generate
+        working-directory: ./dbt
+        env:
+          POSTGRES_HOST: ${{ secrets.PROD_DB_HOST }}
+          POSTGRES_USER: ${{ secrets.PROD_DB_USER }}
+          POSTGRES_PASSWORD: ${{ secrets.PROD_DB_PASSWORD }}
+        run: dbt docs generate --profiles-dir ./profiles --target prod
+
+      - name: Notify deployment success
+        run: |
+          echo "🚀 Déploiement production réussi — $(date)"
+          # curl -X POST ${{ secrets.SLACK_WEBHOOK }} -d '{"text":"✅ dbt prod deploy OK"}'

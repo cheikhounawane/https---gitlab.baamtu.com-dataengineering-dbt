@@ -1,0 +1,153 @@
+version: 2
+
+models:
+  # ============================================================
+  # FINANCE
+  # ============================================================
+  - name: fct_orders
+    description: >
+      Table de faits principale des commandes.
+      Mise à jour incrémentale — merge sur order_id.
+      Granularité : 1 ligne par commande.
+      Utilisée pour : revenus, AOV, délais, analyse canal.
+    config:
+      contract:
+        enforced: false
+    columns:
+      - name: order_id
+        description: "Clé primaire"
+        tests: [unique, not_null]
+      - name: customer_id
+        tests: [not_null]
+      - name: status
+        tests:
+          - accepted_values:
+              values: ['pending','processing','shipped','completed','cancelled','refunded']
+      - name: total_amount
+        tests:
+          - not_null
+          - dbt_expectations.expect_column_values_to_be_between:
+              min_value: 0
+              max_value: 100000
+              config:
+                severity: warn
+      - name: order_date
+        tests: [not_null]
+      - name: channel
+        tests:
+          - accepted_values:
+              values: ['web','mobile','retail','marketplace','partner']
+
+  - name: fct_daily_revenue
+    description: >
+      KPIs financiers agrégés par jour × canal × pays × segment.
+      Granularité : 1 ligne par combinaison date/canal/pays/segment.
+      Source principale des dashboards Finance.
+    columns:
+      - name: date
+        tests: [not_null]
+      - name: gross_revenue
+        tests:
+          - dbt_expectations.expect_column_values_to_be_between:
+              min_value: 0
+              config:
+                severity: warn
+
+  # ============================================================
+  # MARKETING
+  # ============================================================
+  - name: dim_customers
+    description: >
+      Dimension clients enrichie avec métriques comportementales et RFM.
+      Mise à jour hebdomadaire (full refresh).
+      1 ligne par client actif.
+    columns:
+      - name: customer_id
+        tests: [unique, not_null]
+      - name: email
+        tests: [unique, not_null]
+      - name: rfm_segment
+        tests:
+          - accepted_values:
+              values: ['Champion','Loyal','Active','At Risk','Churned','New']
+      - name: ltv
+        tests:
+          - dbt_expectations.expect_column_values_to_be_between:
+              min_value: 0
+              config:
+                severity: warn
+
+  - name: fct_customer_cohorts
+    description: >
+      Analyse de cohortes mensuelles — rétention client.
+      Cohorte = mois de première commande.
+      period_number = 0 est le mois d'acquisition.
+    columns:
+      - name: cohort_month
+        tests: [not_null]
+      - name: period_number
+        tests: [not_null]
+      - name: retention_rate_pct
+        tests:
+          - dbt_expectations.expect_column_values_to_be_between:
+              min_value: 0
+              max_value: 100
+
+  # ============================================================
+  # OPERATIONS
+  # ============================================================
+  - name: fct_product_performance
+    description: >
+      Performance mensuelle par produit × canal × pays.
+      KPIs : ventes, marge, retours.
+    columns:
+      - name: product_id
+        tests: [not_null]
+      - name: month
+        tests: [not_null]
+
+  - name: fct_funnel
+    description: >
+      Entonnoir de conversion quotidien par source × device × pays.
+      Sessions → Conversions → Commandes → Revenue.
+    columns:
+      - name: date
+        tests: [not_null]
+
+
+exposures:
+  - name: finance_dashboard
+    type: dashboard
+    maturity: high
+    url: "http://localhost:8088/dashboard/1"
+    description: "Dashboard principal Finance — revenus, marges, canaux"
+    depends_on:
+      - ref('fct_daily_revenue')
+      - ref('fct_orders')
+    owner:
+      name: Finance Team
+      email: finance@ecommerce.local
+
+  - name: marketing_dashboard
+    type: dashboard
+    maturity: medium
+    url: "http://localhost:8088/dashboard/2"
+    description: "Dashboard Marketing — cohortes, RFM, acquisition"
+    depends_on:
+      - ref('dim_customers')
+      - ref('fct_customer_cohorts')
+      - ref('fct_funnel')
+    owner:
+      name: Marketing Team
+      email: marketing@ecommerce.local
+
+  - name: operations_dashboard
+    type: dashboard
+    maturity: medium
+    url: "http://localhost:8088/dashboard/3"
+    description: "Dashboard Opérations — produits, délais, retours"
+    depends_on:
+      - ref('fct_product_performance')
+    owner:
+      name: Ops Team
+      email: ops@ecommerce.local

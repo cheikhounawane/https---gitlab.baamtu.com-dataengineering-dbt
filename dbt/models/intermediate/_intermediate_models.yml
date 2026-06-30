@@ -1,0 +1,13 @@
+version: 2
+
+models:
+  - name: int_orders_enriched
+    description: >
+      Commandes enrichies avec infos client, paiement et items.
+      Matérialisation ephemeral — inlinée comme CTE.
+      Ne pas utiliser directement — passer par les marts.
+
+  - name: int_customer_metrics
+    description: >
+      Métriques agrégées par client (total_orders, LTV, RFM, etc.).
+      Matérialisation ephemeral.

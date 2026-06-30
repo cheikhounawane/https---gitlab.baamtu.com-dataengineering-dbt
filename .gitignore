@@ -1,0 +1,27 @@
+# dbt
+dbt/target/
+dbt/dbt_packages/
+dbt/logs/
+
+# Airflow
+airflow/logs/
+airflow/__pycache__/
+
+# Secrets — NE JAMAIS COMMITTER
+.env
+dbt/profiles/profiles_prod.yml
+**/secrets.yml
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Docker
+docker/volumes/
+
+# IDE
+.vscode/
+.idea/
+*.swp

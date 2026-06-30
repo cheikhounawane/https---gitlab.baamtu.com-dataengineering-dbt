@@ -1,0 +1,90 @@
+version: 2
+
+sources:
+  - name: raw
+    description: >
+      Données brutes chargées dans le schéma raw_data.
+      Simule un chargement via outil EL (Fivetran/Airbyte).
+      Ne jamais référencer directement dans les marts.
+    database: ecommerce
+    schema: raw_data
+
+    # Vérification fraîcheur (production)
+    freshness:
+      warn_after: {count: 12, period: hour}
+      error_after: {count: 48, period: hour}
+    loaded_at_field: _loaded_at
+
+    tables:
+      - name: customers
+        description: "Table brute des clients — source Shopify CRM"
+        freshness:
+          warn_after: {count: 24, period: hour}
+        columns:
+          - name: id
+            description: "PK client"
+          - name: email
+            description: "Email unique du client"
+          - name: segment
+            description: "Segment commercial : B2C, B2B, VIP"
+          - name: country_code
+            description: "Code ISO pays (2 lettres)"
+
+      - name: products
+        description: "Catalogue produits — source PIM"
+        columns:
+          - name: id
+            description: "PK produit"
+          - name: sku
+            description: "Code article unique"
+          - name: unit_cost
+            description: "Prix d'achat en EUR"
+          - name: unit_price
+            description: "Prix de vente en EUR"
+
+      - name: orders
+        description: "Commandes brutes — source Shopify"
+        freshness:
+          warn_after: {count: 6, period: hour}
+          error_after: {count: 24, period: hour}
+        columns:
+          - name: id
+            description: "PK commande"
+          - name: customer_id
+            description: "FK vers customers"
+          - name: status
+            description: "pending | processing | shipped | completed | cancelled | refunded"
+          - name: total_amount
+            description: "Montant total en EUR (TTC avec shipping)"
+
+      - name: order_items
+        description: "Lignes de commande — source Shopify"
+        columns:
+          - name: id
+            description: "PK ligne"
+          - name: order_id
+            description: "FK vers orders"
+          - name: product_id
+            description: "FK vers products"
+
+      - name: payments
+        description: "Paiements — source Stripe/PayPal"
+        freshness:
+          warn_after: {count: 3, period: hour}
+        columns:
+          - name: id
+            description: "PK paiement"
+          - name: order_id
+            description: "FK vers orders"
+          - name: status
+            description: "pending | succeeded | failed | refunded"
+
+      - name: sessions
+        description: "Sessions web — source Google Analytics"
+        columns:
+          - name: session_id
+            description: "ID unique de session"
+          - name: customer_id
+            description: "FK vers customers (null si anonyme)"
+          - name: source
+            description: "Source de trafic : google, facebook, direct..."

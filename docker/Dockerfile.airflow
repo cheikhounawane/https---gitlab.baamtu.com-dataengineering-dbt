@@ -1,0 +1,13 @@
+# ============================================================
+# Image Airflow custom avec dbt-core + dbt-postgres pré-installés
+# Base : apache/airflow:2.8.1-python3.11
+# ============================================================
+FROM apache/airflow:2.8.1-python3.11
+
+USER airflow
+
+# Installer dbt et le provider postgres avec des versions compatibles
+RUN pip install --no-cache-dir \
+    "dbt-core==1.7.9" \
+    "dbt-postgres==1.7.9" \
+    "apache-airflow-providers-postgres==5.10.0"

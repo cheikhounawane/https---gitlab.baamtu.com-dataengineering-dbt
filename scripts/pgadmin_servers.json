@@ -1,0 +1,26 @@
+{
+  "Servers": {
+    "1": {
+      "Name": "🛒 Ecommerce — Data (sources + dbt)",
+      "Group": "Ecommerce Platform",
+      "Host": "postgres-data",
+      "Port": 5432,
+      "MaintenanceDB": "ecommerce",
+      "Username": "dbt_user",
+      "Password": "dbt_password",
+      "SSLMode": "prefer",
+      "Comment": "Base principale — raw_data (sources) + dbt_marts (KPIs)"
+    },
+    "2": {
+      "Name": "⚙️ Ecommerce — Meta (Airflow + Superset)",
+      "Group": "Ecommerce Platform",
+      "Host": "postgres-meta",
+      "Port": 5432,
+      "MaintenanceDB": "airflow",
+      "Username": "airflow",
+      "Password": "airflow",
+      "SSLMode": "prefer",
+      "Comment": "Base méta — Airflow scheduler + Superset metadata"
+    }
+  }
+}
